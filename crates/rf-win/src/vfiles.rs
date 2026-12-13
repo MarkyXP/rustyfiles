@@ -29,9 +29,11 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anyhow::Context;
+use futures::channel::oneshot;
 use windows::Win32::Foundation::HGLOBAL;
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, IStream, STGMEDIUM, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM};
-use windows::Win32::System::Com::StructuredStorage::{IStorage, StgCreateDocfile};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, DVASPECT_CONTENT, FORMATETC, IDataObject, IStream, STGMEDIUM, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM};
+use windows::Win32::System::Com::Marshal::CoMarshalInterThreadInterfaceInStream;
+use windows::Win32::System::Com::StructuredStorage::{CoGetInterfaceAndReleaseStream, IStorage, StgCreateDocfile};
 use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, OleGetClipboard, OleInitialize, OleUninitialize, ReleaseStgMedium};
@@ -501,7 +503,7 @@ pub fn paste_clipboard_with(dest: &Path, clash: Clash, progress: &mut dyn FnMut(
 // took paths only. The drop target asks [`drag_paths`] instead (registered by the app with the GPUI fork's
 // `dnd_hint::set_virtual_reader`): the files are written into a folder of their own under %TEMP%\rustyfiles-drop at the drop, and
 // the drop goes on as a drop of those files, so every place that takes files (a folder, a tab, the sidebar, the dock) takes these.
-// The source's data object is only valid during the drop, so they are written then, before the drop handlers run.
+// At the drop the GPUI fork marshals the data object and lets [`drag_paths_async`] read it after the OLE callback returns.
 
 /// The folder the drag that is over a window now will be written into: named at its first ask, made at its drop.
 static DROP_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -688,6 +690,29 @@ pub fn drag_paths(data: *mut c_void, fetch: bool) -> Option<Vec<PathBuf>> {
     // SAFETY: the drop target hands over its data object for the length of the call
     let data = unsafe { IDataObject::from_raw_borrowed(&data) }?;
     drag_paths_under(data, fetch, &drops_root())
+}
+
+/// Starts the drop's virtual-file read after the OLE drop callback has returned.
+pub fn drag_paths_async(data: *mut c_void) -> Option<oneshot::Receiver<Option<Vec<PathBuf>>>> {
+    use windows::core::Interface;
+    let data = unsafe { IDataObject::from_raw_borrowed(&data) }?;
+    listed(data)?;
+    let stream = unsafe { CoMarshalInterThreadInterfaceInStream(&IDataObject::IID, data).ok()? };
+    let stream = stream.into_raw() as usize;
+    let (send, receive) = oneshot::channel();
+    std::thread::spawn(move || {
+        let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+        let result = unsafe {
+            CoGetInterfaceAndReleaseStream(&windows::Win32::System::Com::IStream::from_raw(stream as *mut c_void))
+        }
+            .ok()
+            .and_then(|data: IDataObject| drag_paths_under(&data, true, &drops_root()));
+        let _ = send.send(result);
+        if initialized {
+            unsafe { CoUninitialize() };
+        }
+    });
+    Some(receive)
 }
 
 #[cfg(test)]

@@ -3658,7 +3658,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.11"
-source = "git+https://github.com/gelenmedya/gpui-pre-windows?rev=ab57f3e815f5b4b13c41d7faeaf43e1881ab0805#ab57f3e815f5b4b13c41d7faeaf43e1881ab0805"
+source = "git+https://github.com/MarkyXP/gpui-pre-windows?rev=5ed82ff#5ed82ff28a8b8c85ddcda126030ca7daca3a78d3"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -7593,6 +7593,7 @@ dependencies = [
  "crossbeam-channel",
  "encoding_rs",
  "fast_image_resize",
+ "futures",
  "image",
  "kamadak-exif",
  "log",
