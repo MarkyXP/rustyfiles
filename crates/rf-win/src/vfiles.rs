@@ -694,9 +694,12 @@ pub fn drag_paths(data: *mut c_void, fetch: bool) -> Option<Vec<PathBuf>> {
 
 /// Starts the drop's virtual-file read after the OLE drop callback has returned.
 pub fn drag_paths_async(data: *mut c_void) -> Option<oneshot::Receiver<Option<Vec<PathBuf>>>> {
+    use windows::Win32::UI::Shell::IDataObjectAsyncCapability;
     use windows::core::Interface;
     let data = unsafe { IDataObject::from_raw_borrowed(&data) }?;
-    listed(data)?;
+    if listed(data).is_none() {
+        let _: IDataObjectAsyncCapability = data.cast().ok()?;
+    }
     let stream = unsafe { CoMarshalInterThreadInterfaceInStream(&IDataObject::IID, data).ok()? };
     let stream = stream.into_raw() as usize;
     let (send, receive) = oneshot::channel();
